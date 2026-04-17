@@ -9,8 +9,7 @@ import (
 	"github.com/flosch/pongo2"
 	"github.com/gorilla/sessions"
 	"github.com/jmoiron/sqlx"
-	"github.com/labstack/echo-contrib/session"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 var (
@@ -57,8 +56,20 @@ func InitDBConnection(connStr string) *sqlx.DB {
 	return db
 }
 
-func getSession(c echo.Context) (sess *sessions.Session) {
-	sess, _ = session.Get("session", c)
+const SessionContextKey = "_session_store"
+
+func SessionMiddleware(store sessions.Store) echo.MiddlewareFunc {
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c *echo.Context) error {
+			c.Set(SessionContextKey, store)
+			return next(c)
+		}
+	}
+}
+
+func GetSession(c *echo.Context) (sess *sessions.Session) {
+	store := c.Get(SessionContextKey).(sessions.Store)
+	sess, _ = store.Get(c.Request(), "session")
 	sess.Options = &sessions.Options{
 		Path:     "/",
 		MaxAge:   86400 * 7,
@@ -67,25 +78,25 @@ func getSession(c echo.Context) (sess *sessions.Session) {
 	return sess
 }
 
-func addAlertFlash(c echo.Context, atype, msg string) error {
-	sess := getSession(c)
+func addAlertFlash(c *echo.Context, atype, msg string) error {
+	sess := GetSession(c)
 	sess.AddFlash(Alert{atype, msg})
 	return sess.Save(c.Request(), c.Response())
 }
 
 // AddAlertFlash ...
-func AddAlertFlash(c echo.Context, atype, msg string) {
+func AddAlertFlash(c *echo.Context, atype, msg string) {
 	addAlertFlash(c, atype, msg)
 }
 
-func setSessionValue(c echo.Context, key string, val interface{}) error {
-	sess := getSession(c)
+func setSessionValue(c *echo.Context, key string, val interface{}) error {
+	sess := GetSession(c)
 	sess.Values[key] = val
 	return sess.Save(c.Request(), c.Response())
 }
 
-func getSessionValue(c echo.Context, key string, defval interface{}) (val interface{}) {
-	sess := getSession(c)
+func getSessionValue(c *echo.Context, key string, defval interface{}) (val interface{}) {
+	sess := GetSession(c)
 	var ok bool
 	if val, ok = sess.Values[key]; !ok {
 		val = defval
@@ -93,11 +104,11 @@ func getSessionValue(c echo.Context, key string, defval interface{}) (val interf
 	return val
 }
 
-func getCurrUser(c echo.Context) (user models.User) {
+func getCurrUser(c *echo.Context) (user models.User) {
 	return getSessionValue(c, "user", models.User{}).(models.User)
 }
 
-func requirePermission(c echo.Context, isStaff, isAdmin bool) (ok bool) {
+func requirePermission(c *echo.Context, isStaff, isAdmin bool) (ok bool) {
 	user := getCurrUser(c)
 	if user.IsAdmin {
 		return true
@@ -116,7 +127,7 @@ func requirePermission(c echo.Context, isStaff, isAdmin bool) (ok bool) {
 }
 
 func requireStaff(next echo.HandlerFunc) echo.HandlerFunc {
-	return func(c echo.Context) error {
+	return func(c *echo.Context) error {
 		if !requirePermission(c, true, false) {
 			return c.Render(http.StatusOK, "base.html", pongo2.Context{})
 		}
@@ -128,7 +139,7 @@ func requireStaff(next echo.HandlerFunc) echo.HandlerFunc {
 }
 
 func requireAdmin(next echo.HandlerFunc) echo.HandlerFunc {
-	return func(c echo.Context) error {
+	return func(c *echo.Context) error {
 		if !requirePermission(c, false, true) {
 			return c.Render(http.StatusOK, "base.html", pongo2.Context{})
 		}
@@ -137,7 +148,7 @@ func requireAdmin(next echo.HandlerFunc) echo.HandlerFunc {
 }
 
 func requireValidTaskID(next echo.HandlerFunc) echo.HandlerFunc {
-	return func(c echo.Context) error {
+	return func(c *echo.Context) error {
 		task := (&TaskController{}).getTaskByParam(c, "tid")
 		if task.ID == 0 {
 			return c.Render(http.StatusNotFound, "base.html", pongo2.Context{})
@@ -148,7 +159,7 @@ func requireValidTaskID(next echo.HandlerFunc) echo.HandlerFunc {
 }
 
 func requireValidTime(next echo.HandlerFunc) echo.HandlerFunc {
-	return func(c echo.Context) error {
+	return func(c *echo.Context) error {
 		user := getSessionValue(c, "user", models.User{}).(models.User)
 		task := c.Get("task").(models.Task)
 		currTime := time.Now()

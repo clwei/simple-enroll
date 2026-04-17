@@ -8,13 +8,14 @@ import (
 	"os"
 	"path/filepath"
 
+	"time"
+
 	"github.com/gorilla/sessions"
-	"github.com/labstack/echo-contrib/session"
 
 	"github.com/clwei/simple-enroll/controllers"
 	"github.com/clwei/simple-enroll/models"
-	"github.com/labstack/echo/v4"
-	"github.com/labstack/echo/v4/middleware"
+	"github.com/labstack/echo/v5"
+	"github.com/labstack/echo/v5/middleware"
 	_ "github.com/lib/pq"
 	"github.com/spf13/viper"
 )
@@ -59,24 +60,34 @@ func main() {
 	// e.Renderer = renderer.Renderer{Debug: true}
 	e.HTTPErrorHandler = customHTTPErrorHandler
 	//e.Use(middleware.Logger())
-	e.Use(middleware.LoggerWithConfig(middleware.LoggerConfig{
-		Format: "${time_rfc3339} ${status} ${method} ${uri} - ${remote_ip}\n",
+	e.Use(middleware.RequestLoggerWithConfig(middleware.RequestLoggerConfig{
+		LogStatus:   true,
+		LogMethod:   true,
+		LogURI:      true,
+		LogRemoteIP: true,
+		LogValuesFunc: func(c *echo.Context, v middleware.RequestLoggerValues) error {
+			fmt.Printf("%v %v %v %v - %v\n", v.StartTime.Format(time.RFC3339), v.Status, v.Method, v.URI, v.RemoteIP)
+			return nil
+		},
 	}))
 	e.Use(middleware.Recover())
 	e.Use(middleware.CORSWithConfig(middleware.CORSConfig{
 		AllowOrigins: []string{"*"},
-		AllowMethods: []string{echo.GET, echo.PUT, echo.POST, echo.DELETE},
+		AllowMethods: []string{http.MethodGet, http.MethodPut, http.MethodPost, http.MethodDelete},
 	}))
 	e.Use(middleware.CSRFWithConfig(middleware.CSRFConfig{
 		TokenLookup: "form:csrfmiddlewaretoken",
 	}))
-	e.Use(session.Middleware(sessions.NewCookieStore([]byte("super-secret-secret"))))
+	e.Use(controllers.SessionMiddleware(sessions.NewCookieStore([]byte("super-secret-secret"))))
 	// Static Assets
 	e.Static("/static", "static")
 
 	registerControllerRoutes(e)
-	e.GET("/", func(c echo.Context) error {
+	e.GET("/", func(c *echo.Context) error {
 		return c.Redirect(http.StatusMovedPermanently, "task/")
 	})
-	e.Logger.Fatal(e.Start(fmt.Sprintf(":%d", viper.GetInt("app.port"))))
+	if err := e.Start(fmt.Sprintf(":%d", viper.GetInt("app.port"))); err != nil {
+		e.Logger.Error(err.Error())
+		os.Exit(1)
+	}
 }

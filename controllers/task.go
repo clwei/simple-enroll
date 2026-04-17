@@ -15,7 +15,7 @@ import (
 	"github.com/360EntSecGroup-Skylar/excelize"
 	"github.com/clwei/simple-enroll/models"
 	"github.com/flosch/pongo2"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 // TaskController 選課任務
@@ -26,7 +26,7 @@ type TaskController struct {
 // RegisterRoutes ...
 func (t *TaskController) RegisterRoutes(prefix string) {
 	g := e.Group(prefix)
-	g.GET("", t.taskList).Name = "taskList"
+	g.AddRoute(echo.Route{Method: http.MethodGet, Path: "", Name: "taskList", Handler: t.taskList})
 	g.GET("create/", t.taskForm, requireStaff)
 	g.POST("create/", t.taskFormSubmit, requireStaff)
 	gt := g.Group(":tid/", requireValidTaskID)
@@ -38,9 +38,9 @@ func (t *TaskController) RegisterRoutes(prefix string) {
 	gt.POST("delete/", t.taskDelete, requireStaff)
 	gt.GET("view/", t.taskView, requireStaff)
 	gt.GET("view/enroll/", t.taskViewEnroll, requireStaff)
-	gt.GET("view/enroll/:username/", t.taskViewEnrollUser, requireStaff).Name = "taskViewEnrollUser"
-	gt.POST("view/enroll/:username/", t.taskViewEnrollUser, requireStaff).Name = "taskViewEnrollUser"
-	gt.GET("view/dispatch/", t.taskViewDispatch, requireStaff).Name = "dispatchList"
+	gt.AddRoute(echo.Route{Method: http.MethodGet, Path: "view/enroll/:username/", Name: "taskViewEnrollUser", Handler: t.taskViewEnrollUser, Middlewares: []echo.MiddlewareFunc{requireStaff}})
+	gt.AddRoute(echo.Route{Method: http.MethodPost, Path: "view/enroll/:username/", Name: "taskViewEnrollUser", Handler: t.taskViewEnrollUser, Middlewares: []echo.MiddlewareFunc{requireStaff}})
+	gt.AddRoute(echo.Route{Method: http.MethodGet, Path: "view/dispatch/", Name: "dispatchList", Handler: t.taskViewDispatch, Middlewares: []echo.MiddlewareFunc{requireStaff}})
 	gt.POST("view/dispatch/", t.taskViewDispatch, requireStaff)
 	gt.GET("view/dispatch/:did/", t.taskViewDispatchItem, requireStaff)
 	gt.GET("view/dispatch/:did/delete/", t.taskViewDispatchItemDelete, requireStaff)
@@ -48,7 +48,7 @@ func (t *TaskController) RegisterRoutes(prefix string) {
 	gt.GET("view/dispatch/:did/download/", t.taskViewDispatchItemDownload, requireStaff)
 }
 
-func (t *TaskController) taskList(c echo.Context) error {
+func (t *TaskController) taskList(c *echo.Context) error {
 	tasks := []models.Task{}
 	user := getCurrUser(c)
 	sql := "SELECT * FROM task"
@@ -65,7 +65,7 @@ func (t *TaskController) taskList(c echo.Context) error {
 	return c.Render(http.StatusOK, "task/index.html", data)
 }
 
-func (t *TaskController) getTaskByParam(c echo.Context, param string) (task models.Task) {
+func (t *TaskController) getTaskByParam(c *echo.Context, param string) (task models.Task) {
 	tidParam := c.Param(param)
 	if tid, err := strconv.Atoi(tidParam); err != nil {
 		// fmt.Println("tidParam =", tidParam)
@@ -78,7 +78,7 @@ func (t *TaskController) getTaskByParam(c echo.Context, param string) (task mode
 	return task
 }
 
-func (t *TaskController) taskLogin(c echo.Context) error {
+func (t *TaskController) taskLogin(c *echo.Context) error {
 	task := c.Get("task").(models.Task)
 	data := pongo2.Context{
 		"task": task,
@@ -115,7 +115,7 @@ func getTaskCourseList(task models.Task, filter []string) (courses []TaskCourse)
 	return courses
 }
 
-func (t *TaskController) taskSubmit(c echo.Context) error {
+func (t *TaskController) taskSubmit(c *echo.Context) error {
 	task := c.Get("task").(models.Task)
 	username := strings.TrimSpace(c.FormValue("username"))
 	selection := strings.TrimSpace(c.FormValue("selection"))
@@ -173,7 +173,7 @@ func (t *TaskController) taskSubmit(c echo.Context) error {
 // ---------------------------------------------------------------------------
 // 以下需行政人員或管理員權限
 // ---------------------------------------------------------------------------
-func (t *TaskController) taskForm(c echo.Context) error {
+func (t *TaskController) taskForm(c *echo.Context) error {
 	task := c.Get("task").(models.Task)
 	opTitle := "新增選課任務"
 	if task.ID > 0 {
@@ -199,7 +199,7 @@ func trimHeaderAndSpace(src string, headerPrefix string) (dst string) {
 	return dst
 }
 
-func (t *TaskController) taskFormSubmit(c echo.Context) (err error) {
+func (t *TaskController) taskFormSubmit(c *echo.Context) (err error) {
 	task := c.Get("task").(models.Task)
 	c.Bind(&task)
 	task.Tstart, _ = time.Parse("2006-01-02 15:04-0700", c.FormValue("tstart")+"+0800")
@@ -220,7 +220,7 @@ func (t *TaskController) taskFormSubmit(c echo.Context) (err error) {
 	return c.Redirect(http.StatusSeeOther, "/task/")
 }
 
-func (t *TaskController) taskDelete(c echo.Context) (err error) {
+func (t *TaskController) taskDelete(c *echo.Context) (err error) {
 	task := c.Get("task").(models.Task)
 	if c.Request().Method == http.MethodPost {
 		db.NamedExec(`DELETE FROM task WHERE id = :id`, task)
@@ -305,7 +305,7 @@ func getStudentEnrollments(task models.Task) (pool []StudentEnroll, estu []Stude
 	return pool, estu
 }
 
-func (t *TaskController) taskView(c echo.Context) (err error) {
+func (t *TaskController) taskView(c *echo.Context) (err error) {
 	task := c.Get("task").(models.Task)
 	pool, _ := getStudentEnrollments(task)
 	courses := getTaskCourseList(task, []string{})
@@ -340,7 +340,7 @@ func (t *TaskController) taskView(c echo.Context) (err error) {
 	return c.Render(http.StatusOK, "task/view.html", data)
 }
 
-func (t *TaskController) taskViewEnroll(c echo.Context) (err error) {
+func (t *TaskController) taskViewEnroll(c *echo.Context) (err error) {
 	task := c.Get("task").(models.Task)
 	course_definition := getTaskCourseList(task, []string{})
 	courses := []string{}
@@ -370,7 +370,7 @@ func (t *TaskController) taskViewEnroll(c echo.Context) (err error) {
 	return c.Render(http.StatusOK, "task/view_enroll.html", data)
 }
 
-func (t *TaskController) taskViewEnrollUser(c echo.Context) (err error) {
+func (t *TaskController) taskViewEnrollUser(c *echo.Context) (err error) {
 	task := c.Get("task").(models.Task)
 	username := c.Param("username")
 	selection := strings.TrimSpace(c.FormValue("selection"))
@@ -769,7 +769,7 @@ type TmpDispatch struct {
 	LowerAvg bool `form:"loweravg"`
 }
 
-func (t *TaskController) taskViewDispatch(c echo.Context) (err error) {
+func (t *TaskController) taskViewDispatch(c *echo.Context) (err error) {
 	task := c.Get("task").(models.Task)
 	if c.Request().Method == http.MethodPost {
 		var dispatch TmpDispatch
@@ -856,7 +856,7 @@ func (t *TaskController) taskViewDispatch(c echo.Context) (err error) {
 	return c.Render(http.StatusOK, "task/view_dispatch.html", data)
 }
 
-func (t *TaskController) taskViewDispatchItem(c echo.Context) (err error) {
+func (t *TaskController) taskViewDispatchItem(c *echo.Context) (err error) {
 	task := c.Get("task")
 	didParam := c.Param("did")
 	dispatch := models.Dispatch{}
@@ -876,7 +876,7 @@ func (t *TaskController) taskViewDispatchItem(c echo.Context) (err error) {
 	return c.Render(http.StatusOK, "task/view_dispatch_item.html", data)
 }
 
-func (t *TaskController) taskViewDispatchItemDownload(c echo.Context) (err error) {
+func (t *TaskController) taskViewDispatchItemDownload(c *echo.Context) (err error) {
 	task := c.Get("task").(models.Task)
 	didParam := c.Param("did")
 	dispatch := models.Dispatch{}
@@ -914,7 +914,7 @@ func (t *TaskController) taskViewDispatchItemDownload(c echo.Context) (err error
 	return err
 }
 
-func (t *TaskController) taskViewDispatchItemDelete(c echo.Context) (err error) {
+func (t *TaskController) taskViewDispatchItemDelete(c *echo.Context) (err error) {
 	task := c.Get("task").(models.Task)
 	didParam := c.Param("did")
 	dispatch := models.Dispatch{}
@@ -925,7 +925,8 @@ func (t *TaskController) taskViewDispatchItemDelete(c echo.Context) (err error) 
 	} else {
 		if c.Request().Method == http.MethodPost {
 			db.NamedExec(`DELETE FROM dispatch WHERE id = :id`, dispatch)
-			return c.Redirect(http.StatusSeeOther, e.Reverse("dispatchList", task.ID, dispatch.ID))
+			url, _ := e.Router().Routes().Reverse("dispatchList", task.ID, dispatch.ID)
+			return c.Redirect(http.StatusSeeOther, url)
 		}
 		data := pongo2.Context{
 			"task":     task,

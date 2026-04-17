@@ -5,11 +5,12 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/clwei/simple-enroll/controllers"
 	"github.com/clwei/simple-enroll/models"
+
 	"github.com/flosch/pongo2"
-	"github.com/labstack/echo-contrib/session"
-	"github.com/labstack/echo/v4"
-	"github.com/labstack/echo/v4/middleware"
+	"github.com/labstack/echo/v5"
+	"github.com/labstack/echo/v5/middleware"
 )
 
 // Renderer ...
@@ -20,7 +21,7 @@ type Renderer struct {
 var _viewPrefix = "views/"
 
 // Render ...
-func (r Renderer) Render(w io.Writer, name string, data interface{}, c echo.Context) error {
+func (r Renderer) Render(c *echo.Context, w io.Writer, name string, data any) error {
 	var ctx pongo2.Context
 
 	if data != nil {
@@ -48,7 +49,7 @@ func (r Renderer) Render(w io.Writer, name string, data interface{}, c echo.Cont
 		ctx["csrf_token_input"] = fmt.Sprintf("<input type=\"hidden\" name=\"csrfmiddlewaretoken\" value=\"%s\" />", csrf)
 	}
 
-	sess, _ := session.Get("session", c)
+	sess := controllers.GetSession(c)
 	user, ok := sess.Values["user"]
 	if !ok {
 		user = models.User{}

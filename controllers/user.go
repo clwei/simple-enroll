@@ -7,8 +7,7 @@ import (
 
 	"github.com/clwei/simple-enroll/models"
 	"github.com/flosch/pongo2"
-	"github.com/labstack/echo-contrib/session"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -30,8 +29,8 @@ func (u *UserController) RegisterRoutes(prefix string) {
 	g.GET("logout/", u.userLogout)
 }
 
-func (u *UserController) userList(c echo.Context) error {
-	sess, _ := session.Get("session", c)
+func (u *UserController) userList(c *echo.Context) error {
+	sess := GetSession(c)
 	tuser, ok := sess.Values["user"]
 	if !ok {
 		tuser = models.User{}
@@ -47,7 +46,7 @@ func (u *UserController) userList(c echo.Context) error {
 	return c.Render(http.StatusOK, "user/index.html", data)
 }
 
-func (u *UserController) userForm(c echo.Context) error {
+func (u *UserController) userForm(c *echo.Context) error {
 	classOptions := []int{
 		0, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110,
 		201, 202, 203, 204, 205, 206, 207, 208, 209, 210,
@@ -80,7 +79,7 @@ func (u *UserController) userForm(c echo.Context) error {
 	return c.Render(http.StatusOK, "user/form.html", data)
 }
 
-func (u *UserController) userFormSubmit(c echo.Context) (err error) {
+func (u *UserController) userFormSubmit(c *echo.Context) (err error) {
 	user := new(models.User)
 	c.Bind(user)
 	var hash []byte
@@ -105,7 +104,7 @@ func (u *UserController) userFormSubmit(c echo.Context) (err error) {
 	return c.Redirect(http.StatusSeeOther, "/user/")
 }
 
-func (u *UserController) userLogin(c echo.Context) (err error) {
+func (u *UserController) userLogin(c *echo.Context) (err error) {
 	req := c.Request()
 	if req.Method == http.MethodGet {
 		return c.Render(http.StatusOK, "user/login.html", pongo2.Context{})
@@ -127,7 +126,7 @@ func (u *UserController) userLogin(c echo.Context) (err error) {
 	return c.Render(http.StatusOK, "user/login.html", pongo2.Context{})
 }
 
-func (u *UserController) userLogout(c echo.Context) (err error) {
+func (u *UserController) userLogout(c *echo.Context) (err error) {
 	setSessionValue(c, "user", models.User{})
 	return c.Redirect(http.StatusSeeOther, "/task/")
 }
