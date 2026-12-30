@@ -3,7 +3,6 @@ package controllers
 import (
 	"encoding/json"
 	"fmt"
-	"math"
 	"math/rand"
 	"net/http"
 	"os"
@@ -272,9 +271,6 @@ func getStudentEnrollments(task models.Task) (pool []StudentEnroll, estu []Stude
 	smap := parseStudent(task.Students)
 	forbid := parseStudent(task.Forbidden)
 	for sid := range forbid {
-		// if _, ok := smap[sid]; ok {
-		// 	delete(smap, sid)
-		// }
 		delete(smap, sid)
 	}
 	for _, enroll := range enrollments {
@@ -330,11 +326,8 @@ func (t *TaskController) taskView(c *echo.Context) (err error) {
 		seq[i] = i + 1
 	}
 	data := pongo2.Context{
-		"task": task,
-		"seq":  seq,
-		//"pool":       pool,
-		//"total":      total,
-		//"courses":    courses,
+		"task":       task,
+		"seq":        seq,
 		"courseStat": courseStat,
 	}
 	return c.Render(http.StatusOK, "task/view.html", data)
@@ -417,14 +410,14 @@ func (t *TaskController) taskViewEnrollUser(c *echo.Context) (err error) {
 }
 
 //---------------------------------------------------------------------------
-// 選課分發
+// 選課分發（最小費用最大流 Min-Cost Max-Flow 演算法）
 //---------------------------------------------------------------------------
 
 // CourseDispatchNode ...
 type CourseDispatchNode struct {
 	TaskCourse
 	Fixed      []Student // 確認選修名單
-	Susp       []Student // 考慮選修名單
+	Susp       []Student // 考慮選修名單（保留欄位以相容既有 JSON 格式與 template）
 	EmptySlots int       // 剩餘空缺
 }
 
@@ -444,284 +437,247 @@ type CourseDispatchResult struct {
 	waiting []StudentEnroll
 }
 
-// func _taskDispatch(task models.Task, forcedDispatch bool) CourseDispatchResult {
-// 	courses := getTaskCourseList(task, []string{})
-// 	enrolls, _ := getStudentEnrollments(task)
-// 	smap := parseStudent(task.Students)
-// 	forbid := parseStudent(task.Forbidden)
-// 	// 排除選修名單
-// 	for sid := range forbid {
-// 		if _, ok := smap[sid]; ok {
-// 			delete(smap, sid)
-// 		}
-// 	}
-// 	cdm := map[string]*CourseDispatchNode{}
-// 	waitingQueue := map[string]StudentEnroll{}
-// 	for sid, stu := range smap {
-// 		waitingQueue[sid] = StudentEnroll{*stu, []string{}}
-// 	}
-// 	for _, enroll := range enrolls {
-// 		waitingQueue[enroll.Sid] = enroll
-// 	}
-// 	for _, course := range courses {
-// 		cdm[course.Name] = &CourseDispatchNode{course, []Student{}, []Student{}, course.upperbound}
-// 	}
-// 	// rand.Seed(time.Now().UnixNano())
-// 	//
-// 	// 分發: 依第 1 志願, 第 2 志願, ... 處理
-// 	//
-// 	ev := EVScore{}
-// 	ev.Count = make([]int, task.Vnum+1)
-// 	for vIndex := 0; vIndex < task.Vnum; vIndex++ {
-// 		// 階段1：先將所有未分發學生依目前處理的志願序，先分發到課程的考慮選修名單
-// 		for sid, enroll := range waitingQueue {
-// 			if len(enroll.Selection) <= vIndex {
-// 				continue
-// 			}
-// 			vCourseName := enroll.Selection[vIndex]
-// 			if len(cdm[vCourseName].Fixed) < cdm[vCourseName].upperbound {
-// 				cdm[vCourseName].Susp = append(cdm[vCourseName].Susp, *smap[sid])
-// 			}
-// 		}
+// mcmfEdge 最小費用最大流的邊
+type mcmfEdge struct {
+	to   int
+	rev  int
+	cap  int
+	cost int
+}
 
-// 		// 統計課程缺額
-// 		for cid, cdn := range cdm {
-// 			cdm[cid].EmptySlots = int(math.Max(0, float64(cdn.upperbound-len(cdn.Fixed)-len(cdn.Susp))))
-// 		}
+// mcmfGraph 最小費用最大流圖結構（使用 SPFA 尋找最短增廣路徑）
+type mcmfGraph struct {
+	n   int
+	adj [][]mcmfEdge
+}
 
-// 		// 計算學生下一志額的缺額來當作排序依據
-// 		priority := map[string]int{}
-// 		// fmt.Println("#######", vIndex, task.Vnum)
-// 		for sid, enroll := range waitingQueue {
-// 			// fmt.Printf("\t%s%s%s: ", enroll.Cno, enroll.Seat, enroll.Name)
-// 			// fmt.Println(enroll.Selection)
-// 			if vIndex >= (len(enroll.Selection)-1) || vIndex >= task.Vnum-1 {
-// 				priority[sid] = 0
-// 			} else {
-// 				priority[sid] = cdm[enroll.Selection[vIndex+1]].EmptySlots*1000 + (rand.Int() % 10)
-// 			}
-// 		}
-
-// 		// 階段2：檢查每一門課程，若確認選修人數與考慮選修人數合計超過課程上限，則由考慮選修名單中剔除多餘人選
-// 		// for cid, cdn := range cdm {
-// 		for cid, cdn := range cdm {
-// 			if len(cdn.Susp) > 0 {
-// 				// 加上考慮名單的人數會爆班 => 依學生下一個志願的缺額數多的優先從考慮名單中剔除(取前面需要的個數就好)
-// 				if len(cdn.Susp) > cdn.upperbound-len(cdn.Fixed) {
-// 					// rand.Shuffle(len(cdn.Susp), func(i, j int) { cdn.Susp[i], cdn.Susp[j] = cdn.Susp[j], cdn.Susp[i] })
-// 					sort.Slice(cdm[cid].Susp, func(i, j int) bool {
-// 						if priority[cdm[cid].Susp[i].Sid] == priority[cdm[cid].Susp[j].Sid] {
-// 							return rand.Int() < rand.Int()
-// 						}
-// 						return priority[cdm[cid].Susp[i].Sid] < priority[cdm[cid].Susp[j].Sid]
-// 					})
-// 				}
-
-//					// 取出需要的名單，加進確認選修清單，並將其移出未分發學生(waitingQueue)清單
-//					end := len(cdn.Susp)
-//					if len(cdn.Susp)+len(cdn.Fixed) > cdn.upperbound {
-//						end -= len(cdn.Susp) + len(cdn.Fixed) - cdn.upperbound
-//					}
-//					for _, stu := range cdn.Susp[:end] {
-//						stu.VIndex = vIndex + 1            // 記錄該生的分發志願序
-//						cdn.Fixed = append(cdn.Fixed, stu) // 將該生加入課程的正式選修名單
-//						delete(waitingQueue, stu.Sid)
-//					}
-//					// 處理完了，清空考慮選修名單，待下一志願序使用
-//					cdn.Susp = []Student{}
-//					// 評估用
-//					ev.Count[vIndex] += end
-//					ev.Success += end
-//					ev.Score += (vIndex + 1) * end
-//				}
-//			}
-//		}
-//		// 啟用強制分發
-//		if forcedDispatch {
-//			// 先找出尚未額滿的課程
-//			availableCourses := []string{}
-//			for _, cdn := range cdm {
-//				if len(cdn.Fixed) < cdn.upperbound {
-//					availableCourses = append(availableCourses, cdn.Name)
-//				}
-//			}
-//			// 尚未分發的人，優先分發至未達開課人數的課程，或人數較少的課程
-//			for sid := range waitingQueue {
-//				// 每處理完一人，重新排序課程
-//				sort.SliceStable(availableCourses, func(i, j int) bool {
-//					ni, nj := cdm[availableCourses[i]], cdm[availableCourses[j]]
-//					if (len(ni.Fixed) < ni.upperbound) != (len(nj.Fixed) < nj.upperbound) {
-//						return len(ni.Fixed) < ni.upperbound
-//					}
-//					return len(ni.Fixed)-ni.lowerbound < len(nj.Fixed)-nj.lowerbound
-//				})
-//				smap[sid].VIndex = task.Vnum + 1
-//				cdm[availableCourses[0]].Fixed = append(cdm[availableCourses[0]].Fixed, *smap[sid])
-//			}
-//			// 統一加總評估資料
-//			ev.Count[task.Vnum] += len(waitingQueue)
-//			ev.Success += len(waitingQueue)
-//			ev.Score += (task.Vnum + 1) * len(waitingQueue)
-//			waitingQueue = map[string]StudentEnroll{}
-//		}
-//		ev.Failed = len(waitingQueue)
-//		ev.AvgScore = float32(ev.Score) / float32(ev.Success)
-//		// 將 map 轉為 slice 以便在 template 中使用
-//		result := []CourseDispatchNode{}
-//		for _, p := range cdm {
-//			result = append(result, *p)
-//		}
-//		// 未分發名單 map 轉 slice
-//		waiting := []StudentEnroll{}
-//		for _, wq := range waitingQueue {
-//			waiting = append(waiting, wq)
-//		}
-//		return CourseDispatchResult{ev, result, waiting}
-//	}
-func _taskDispatch(task models.Task, forcedDispatch bool, lowerAvg bool) CourseDispatchResult {
-	courses := getTaskCourseList(task, []string{})
-	enrolls, _ := getStudentEnrollments(task)
-	emap := map[string][]string{}
-	smap := parseStudent(task.Students)
-	forbid := parseStudent(task.Forbidden)
-	// 排除選修名單
-	for sid := range forbid {
-		// if _, ok := smap[sid]; ok {
-		// 	delete(smap, sid)
-		// }
-		delete(smap, sid)
+func newMCMFGraph(n int) *mcmfGraph {
+	return &mcmfGraph{
+		n:   n,
+		adj: make([][]mcmfEdge, n),
 	}
-	cdm := map[string]*CourseDispatchNode{}
-	waitingQueue := map[string]StudentEnroll{}
-	for sid, stu := range smap {
-		waitingQueue[sid] = StudentEnroll{*stu, []string{}}
-	}
-	for _, enroll := range enrolls {
-		waitingQueue[enroll.Sid] = enroll
-		emap[enroll.Sid] = enroll.Selection
-	}
-	for _, course := range courses {
-		cdm[course.Name] = &CourseDispatchNode{course, []Student{}, []Student{}, course.upperbound}
-	}
-	rand.NewSource(time.Now().UnixNano())
-	//
-	// 分發: 依第 1 志願, 第 2 志願, ... 處理
-	//
-	ev := EVScore{}
-	ev.Count = make([]int, task.Vnum+1)
-	for vIndex := 0; vIndex < task.Vnum; vIndex++ {
-		// 階段1：先將所有未分發學生依目前處理的志願序，先分發到課程的考慮選修名單
-		for sid, enroll := range waitingQueue {
-			if vIndex < len(enroll.Selection) {
-				vCourseName := enroll.Selection[vIndex]
-				if len(cdm[vCourseName].Fixed) < cdm[vCourseName].upperbound {
-					cdm[vCourseName].Susp = append(cdm[vCourseName].Susp, *smap[sid])
-				}
-			}
+}
+
+func (g *mcmfGraph) addEdge(from, to, cap, cost int) {
+	g.adj[from] = append(g.adj[from], mcmfEdge{to: to, rev: len(g.adj[to]), cap: cap, cost: cost})
+	g.adj[to] = append(g.adj[to], mcmfEdge{to: from, rev: len(g.adj[from]) - 1, cap: 0, cost: -cost})
+}
+
+func (g *mcmfGraph) minCostMaxFlow(s, t int) (int, int) {
+	const inf = int(1e15)
+	flow := 0
+	cost := 0
+	dist := make([]int, g.n)
+	inQueue := make([]bool, g.n)
+	prevNode := make([]int, g.n)
+	prevEdge := make([]int, g.n)
+
+	for {
+		for i := 0; i < g.n; i++ {
+			dist[i] = inf
+			inQueue[i] = false
 		}
+		dist[s] = 0
+		queue := []int{s}
+		inQueue[s] = true
 
-		// 統計課程缺額
-		for cid, cdn := range cdm {
-			cdm[cid].EmptySlots = int(math.Max(0, float64(cdn.upperbound-len(cdn.Fixed)-len(cdn.Susp))))
-		}
-
-		// 計算學生下一志額的缺額來當作排序依據
-		priority := map[string]int{}
-		for sid, enroll := range waitingQueue {
-			if vIndex >= (len(enroll.Selection)-1) || vIndex >= task.Vnum-1 {
-				priority[sid] = 0
-			} else {
-				priority[sid] = cdm[enroll.Selection[vIndex+1]].EmptySlots // *1000 + (rand.Int() % 10)
-			}
-		}
-
-		// 階段2：檢查每一門課程，若確認選修人數與考慮選修人數合計超過課程上限，則由考慮選修名單中剔除多餘人選
-		for cid, cdn := range cdm {
-			if len(cdn.Susp) > 0 {
-				// 加上考慮名單的人數會爆班 => 依學生下一個志願的缺額數多的優先從考慮名單中剔除(取前面需要的個數就好)
-				if len(cdn.Susp) > cdn.upperbound-len(cdn.Fixed) {
-					// rand.Shuffle(len(cdn.Susp), func(i, j int) { cdn.Susp[i], cdn.Susp[j] = cdn.Susp[j], cdn.Susp[i] })
-					sort.Slice(cdm[cid].Susp, func(i, j int) bool {
-						if priority[cdm[cid].Susp[i].Sid] == priority[cdm[cid].Susp[j].Sid] {
-							return rand.Int() < rand.Int()
-						}
-						return priority[cdm[cid].Susp[i].Sid] < priority[cdm[cid].Susp[j].Sid]
-					})
-				}
-
-				// 取出需要的名單，加進確認選修清單，並將其移出未分發學生(waitingQueue)清單
-				end := len(cdn.Susp)
-				if len(cdn.Susp)+len(cdn.Fixed) > cdn.upperbound {
-					end -= len(cdn.Susp) + len(cdn.Fixed) - cdn.upperbound
-				}
-				for _, stu := range cdn.Susp[:end] {
-					stu.VIndex = vIndex + 1                      // 記錄該生的分發志願序
-					cdm[cid].Fixed = append(cdm[cid].Fixed, stu) // 將該生加入課程的正式選修名單
-					delete(waitingQueue, stu.Sid)
-				}
-				// 處理完了，清空考慮選修名單，待下一志願序使用
-				cdn.Susp = []Student{}
-				// 評估用
-				// ev.Count[vIndex] += end
-				// ev.Success += end
-				// ev.Score += (vIndex + 1) * end
-			}
-		}
-
-		// 階段3:
-		// 	檢查尚未分發的人與前一志願
-		if lowerAvg {
-			if vIndex == 0 {
-				continue
-			}
-			removeWaiting := []string{}
-
-			for _, enroll := range waitingQueue {
-				if len(enroll.Selection) <= vIndex {
-					continue
-				}
-			findVictim:
-				for i := 0; i <= vIndex; i++ {
-					vCourseName := enroll.Selection[i]
-					if cdm[vCourseName].EmptySlots > 0 {
-						enroll.Student.VIndex = i
-						cdm[vCourseName].Fixed = append(cdm[vCourseName].Fixed, enroll.Student)
-						removeWaiting = append(removeWaiting, enroll.Student.Sid)
-						fmt.Println(vIndex, i, vCourseName, enroll.Student)
-					} else {
-						for si, stu := range cdm[vCourseName].Fixed {
-							for j := 0; j <= vIndex; j++ {
-								if cdm[emap[stu.Sid][j]].EmptySlots > 0 {
-									stu.VIndex = j + 1
-									cdm[emap[stu.Sid][j]].Fixed = append(cdm[emap[stu.Sid][j]].Fixed, stu)
-									cdm[emap[stu.Sid][j]].EmptySlots--
-									enroll.Student.VIndex = i + 1
-									cdm[vCourseName].Fixed[si] = enroll.Student
-									removeWaiting = append(removeWaiting, enroll.Sid)
-									break findVictim
-								}
-							}
-						}
+		for len(queue) > 0 {
+			u := queue[0]
+			queue = queue[1:]
+			inQueue[u] = false
+			for i, e := range g.adj[u] {
+				if e.cap > 0 && dist[u]+e.cost < dist[e.to] {
+					dist[e.to] = dist[u] + e.cost
+					prevNode[e.to] = u
+					prevEdge[e.to] = i
+					if !inQueue[e.to] {
+						queue = append(queue, e.to)
+						inQueue[e.to] = true
 					}
 				}
 			}
-			for _, sid := range removeWaiting {
-				delete(waitingQueue, sid)
+		}
+
+		if dist[t] == inf {
+			break
+		}
+
+		// 計算這條增廣路徑的最大可增流量
+		push := inf
+		for v := t; v != s; v = prevNode[v] {
+			e := g.adj[prevNode[v]][prevEdge[v]]
+			if e.cap < push {
+				push = e.cap
 			}
 		}
+
+		// 更新殘留網路
+		for v := t; v != s; v = prevNode[v] {
+			u := prevNode[v]
+			ei := prevEdge[v]
+			g.adj[u][ei].cap -= push
+			rev := g.adj[u][ei].rev
+			g.adj[v][rev].cap += push
+		}
+
+		flow += push
+		cost += push * dist[t]
 	}
-	// 啟用強制分發
+
+	return flow, cost
+}
+
+// _taskDispatch 使用最小費用最大流 (Min-Cost Max-Flow) 進行全域最佳化分發
+//   - lowerAvg == true : 使用平方懲罰權重 (k^2)，優先避免學生掉到後段志願
+//   - lowerAvg == false: 使用線性志願權重 (k)，追求平均志願序最低
+func _taskDispatch(task models.Task, forcedDispatch bool, lowerAvg bool) CourseDispatchResult {
+	courses := getTaskCourseList(task, []string{})
+	enrolls, _ := getStudentEnrollments(task)
+	smap := parseStudent(task.Students)
+	forbid := parseStudent(task.Forbidden)
+
+	// 排除禁止選修名單
+	for sid := range forbid {
+		delete(smap, sid)
+	}
+
+	// 建立所有有效學生的清單與志願表
+	enrollMap := map[string]StudentEnroll{}
+	for sid, stu := range smap {
+		enrollMap[sid] = StudentEnroll{*stu, []string{}}
+	}
+	for _, enroll := range enrolls {
+		enrollMap[enroll.Sid] = enroll
+	}
+
+	stuList := make([]StudentEnroll, 0, len(enrollMap))
+	for _, e := range enrollMap {
+		stuList = append(stuList, e)
+	}
+	// 隨機打亂學生順序，確保同分平手時具有隨機公平性
+	rand.Shuffle(len(stuList), func(i, j int) {
+		stuList[i], stuList[j] = stuList[j], stuList[i]
+	})
+
+	// 初始化課程分發節點
+	cdm := map[string]*CourseDispatchNode{}
+	courseIdxMap := map[string]int{}
+	for i, course := range courses {
+		cdm[course.Name] = &CourseDispatchNode{course, []Student{}, []Student{}, course.upperbound}
+		courseIdxMap[course.Name] = i
+	}
+
+	// 建立流網路節點索引
+	// 0: 源點 S
+	// 1 .. numStudents: 學生節點
+	// 1+numStudents .. numStudents+numCourses: 課程節點
+	// 1+numStudents+numCourses: 匯點 T
+	numStudents := len(stuList)
+	numCourses := len(courses)
+	src := 0
+	stuOffset := 1
+	courseOffset := stuOffset + numStudents
+	sink := courseOffset + numCourses
+	g := newMCMFGraph(sink + 1)
+
+	// 記錄「學生 -> 課程」邊的資訊以便分發後還原結果
+	type stuEdgeRef struct {
+		stuNodeIdx int
+		edgeIdx    int
+		courseName string
+		vIndex     int // 1-based 志願序
+	}
+	edgeRefs := []stuEdgeRef{}
+
+	for i, enroll := range stuList {
+		stuNode := stuOffset + i
+		// S -> 學生，容量 1，費用 0
+		g.addEdge(src, stuNode, 1, 0)
+
+		seen := map[string]bool{}
+		for vi, cname := range enroll.Selection {
+			if vi >= task.Vnum {
+				break
+			}
+			cidx, ok := courseIdxMap[cname]
+			if !ok || seen[cname] {
+				continue
+			}
+			seen[cname] = true
+
+			k := vi + 1
+			// 費用函數：lowerAvg 啟用時用平方懲罰 (k*k) 減少後段志願；否則用線性 (k)
+			w := k
+			if lowerAvg {
+				w = k * k
+			}
+
+			courseNode := courseOffset + cidx
+			edgeIdx := len(g.adj[stuNode])
+			g.addEdge(stuNode, courseNode, 1, w)
+			edgeRefs = append(edgeRefs, stuEdgeRef{
+				stuNodeIdx: stuNode,
+				edgeIdx:    edgeIdx,
+				courseName: cname,
+				vIndex:     k,
+			})
+		}
+	}
+
+	// 課程 -> T，拆成 lowerbound 與 upperbound-lowerbound 兩條邊
+	// 未達開課下限的名額給予微幅優惠 (-1)，在不影響學生最大分發人數與主要志願排序的前提下，優先誘導補足開課人數
+	for i, course := range courses {
+		courseNode := courseOffset + i
+		lb := course.lowerbound
+		ub := course.upperbound
+		if lb < 0 {
+			lb = 0
+		}
+		if lb > ub {
+			lb = ub
+		}
+		if lb > 0 {
+			g.addEdge(courseNode, sink, lb, -1)
+		}
+		if ub-lb > 0 {
+			g.addEdge(courseNode, sink, ub-lb, 0)
+		}
+	}
+
+	// 執行最小費用最大流，一次求出全域最佳解
+	g.minCostMaxFlow(src, sink)
+
+	// 還原分發結果
+	waitingQueue := map[string]StudentEnroll{}
+	for sid, e := range enrollMap {
+		waitingQueue[sid] = e
+	}
+
+	for _, ref := range edgeRefs {
+		e := g.adj[ref.stuNodeIdx][ref.edgeIdx]
+		if e.cap == 0 {
+			// 這條邊有流過 => 該生成功分發至該課程
+			enroll := stuList[ref.stuNodeIdx-stuOffset]
+			stu := enroll.Student
+			stu.VIndex = ref.vIndex
+			cdm[ref.courseName].Fixed = append(cdm[ref.courseName].Fixed, stu)
+			delete(waitingQueue, stu.Sid)
+		}
+	}
+
+	// 啟用強制分發：將尚未分發的人優先分發至未達開課下限或尚有空缺的課程
 	if forcedDispatch {
-		// 先找出尚未額滿的課程
 		availableCourses := []string{}
 		for _, cdn := range cdm {
 			if len(cdn.Fixed) < cdn.upperbound {
 				availableCourses = append(availableCourses, cdn.Name)
 			}
 		}
-		// 尚未分發的人，優先分發至未達開課人數的課程，或人數較少的課程
 		for sid := range waitingQueue {
-			// 每處理完一人，重新排序課程
+			if len(availableCourses) == 0 {
+				break
+			}
+			// 每處理完一人，重新排序課程（未額滿優先，其次離 lowerbound 缺口最大者優先）
 			sort.SliceStable(availableCourses, func(i, j int) bool {
 				ni, nj := cdm[availableCourses[i]], cdm[availableCourses[j]]
 				if (len(ni.Fixed) < ni.upperbound) != (len(nj.Fixed) < nj.upperbound) {
@@ -729,28 +685,39 @@ func _taskDispatch(task models.Task, forcedDispatch bool, lowerAvg bool) CourseD
 				}
 				return len(ni.Fixed)-ni.lowerbound < len(nj.Fixed)-nj.lowerbound
 			})
-			smap[sid].VIndex = task.Vnum + 1
-			cdm[availableCourses[0]].Fixed = append(cdm[availableCourses[0]].Fixed, *smap[sid])
+			target := availableCourses[0]
+			if len(cdm[target].Fixed) >= cdm[target].upperbound {
+				break
+			}
+			stu := *smap[sid]
+			stu.VIndex = task.Vnum + 1
+			cdm[target].Fixed = append(cdm[target].Fixed, stu)
+			delete(waitingQueue, sid)
 		}
-		// 統一加總評估資料
-		// ev.Count[task.Vnum] += len(waitingQueue)
-		// ev.Success += len(waitingQueue)
-		// ev.Score += (task.Vnum + 1) * len(waitingQueue)
-		waitingQueue = map[string]StudentEnroll{}
 	}
 
+	// 統計評估分數與課程剩餘空缺
+	ev := EVScore{}
+	ev.Count = make([]int, task.Vnum+1)
 	for _, cdn := range cdm {
-		// fmt.Println(cid)
+		cdn.EmptySlots = cdn.upperbound - len(cdn.Fixed)
+		if cdn.EmptySlots < 0 {
+			cdn.EmptySlots = 0
+		}
 		for _, stu := range cdn.Fixed {
 			ev.Score += stu.VIndex
-			ev.Count[stu.VIndex-1]++
-			// fmt.Println("\t", stu, emap[stu.Sid])
+			if stu.VIndex-1 >= 0 && stu.VIndex-1 < len(ev.Count) {
+				ev.Count[stu.VIndex-1]++
+			}
 		}
 		ev.Success += len(cdn.Fixed)
 	}
 
 	ev.Failed = len(waitingQueue)
-	ev.AvgScore = float32(ev.Score) / float32(ev.Success)
+	if ev.Success > 0 {
+		ev.AvgScore = float32(ev.Score) / float32(ev.Success)
+	}
+
 	// 將 map 轉為 slice 以便在 template 中使用
 	result := []CourseDispatchNode{}
 	for _, p := range cdm {
@@ -774,31 +741,12 @@ func (t *TaskController) taskViewDispatch(c *echo.Context) (err error) {
 	if c.Request().Method == http.MethodPost {
 		var dispatch TmpDispatch
 		c.Bind(&dispatch)
-		// 分發 1000 次挑最好的(愈後面的志願序人數愈少愈好)
+
+		// 使用最小費用最大流 (MCMF) 一次即可求得全域最佳解
 		bestDispatch := _taskDispatch(task, dispatch.Forced, dispatch.LowerAvg)
-		for i := 1; i < 1000; i++ {
-			disp := _taskDispatch(task, dispatch.Forced, dispatch.LowerAvg)
-			/*
-			   for j := len(disp.ev.Count) - 1; j >= 0 && disp.ev.Count[j] <= bestDispatch.ev.Count[j]; j-- {
-			       if disp.ev.Count[j] < bestDispatch.ev.Count[j] {
-			           bestDispatch = disp
-			           break
-			       }
-			   }
-			*/
-			xcnt := len(disp.ev.Count)
-			for j := 0; j < xcnt && disp.ev.Count[j] >= bestDispatch.ev.Count[j]; j++ {
-				if disp.ev.Count[j] > bestDispatch.ev.Count[j] {
-					bestDispatch = disp
-					break
-				}
-			}
-			// if disp.ev.AvgScore < bestDispatch.ev.AvgScore {
-			// 	bestDispatch = disp
-			// }
-		}
 		waiting := bestDispatch.waiting
 		ev := bestDispatch.ev
+
 		// 將課程選修名單依班級座號排序，以方便 Template 顯示
 		result := []CourseDispatchNode{}
 		for _, p := range bestDispatch.result {
@@ -829,7 +777,6 @@ func (t *TaskController) taskViewDispatch(c *echo.Context) (err error) {
 	// 取出分發紀錄列表
 	dispatches := []models.Dispatch{}
 	if err := db.Select(&dispatches, `SELECT * FROM dispatch WHERE tid = $1 ORDER BY created DESC`, task.ID); err != nil {
-		//
 		fmt.Println(err)
 	}
 	result := []map[string]interface{}{}
